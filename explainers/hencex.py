@@ -235,6 +235,7 @@ class HENCEXCore(ExplainerCore):
         feature_mask = np.zeros_like(features.cpu().numpy(), dtype=bool)
         for node in selected_candidates:
             feature_mask[node, candidates_features_dict[node]] = True
+        feature_mask = torch.from_numpy(feature_mask).to(self.device_string).long()  # we use long to reduce bugs.
         self.feature_mask = feature_mask
         self.feature_raw = features[feature_mask]
         return self.feature_raw
@@ -803,6 +804,7 @@ class HENCEXCore(ExplainerCore):
             features = self.extract_neighbors_input()[1]
         if feature_mask is None:
             feature_mask = self.feature_mask
+        feature_mask = feature_mask.to(self.device_string)
         return lambda model: (gs, features * feature_mask)
 
 

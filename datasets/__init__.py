@@ -7,12 +7,14 @@ __all__ = [
     "ACM",
     "DBLP",
     "IMDB",
+    "amazon",
     "NodeClassificationDataset",
 ]
 
 from .acm import ACM
 from .dblp import DBLP
 from .imdb import IMDB
+from .amazon import amazon
 from .dataset import NodeClassificationDataset
 
 

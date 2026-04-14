@@ -1,0 +1,5 @@
+{
+  "check_data_size": true,
+  "labels": "../data/amazon/labels.pkl",
+  "test_label_shuffle": true
+}

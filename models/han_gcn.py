@@ -3,7 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from .model import BaseModel
 from datasets.dataset import NodeClassificationDataset
-from datasets import ACM, DBLP, IMDB
+from datasets import ACM, DBLP, IMDB, amazon
 import numpy as np
 import json
 from .utils import node_classification_support_metrics
@@ -244,6 +244,8 @@ class HAN_GCN(BaseModel):
             self._dataset_adaptation_dblp()
         elif isinstance(self.dataset, IMDB):
             self._dataset_adaptation_imdb()
+        elif isinstance(self.dataset, amazon):
+            self._dataset_adaptation_amazon()
         else:
             self._dataset_adaptation_standard()
 
@@ -255,6 +257,36 @@ class HAN_GCN(BaseModel):
 
     def _dataset_adaptation_imdb(self):
         self._dataset_adaptation_standard()
+
+    def _dataset_adaptation_amazon(self):
+        # for amazon, each edge type is already a metapath, so we can directly use the edges as the metapath adjacency matrices
+        self.meta_paths = self.dataset.edge_directions['edge_types']
+        edges = [i.tocoo() for i in self.dataset.edges]
+        gs = [torch.sparse_coo_tensor(np.vstack((edges[i].row, edges[i].col)),
+                                        edges[i].data,
+                                        edges[i].shape, dtype=torch.float32).to(self.device).coalesce() for i in
+                range(len(self.meta_paths))]
+        self.gs = gs
+        self.features = torch.tensor(self.dataset.node_features).to(self.device).float()
+        self.num_meta_paths = len(self.meta_paths)
+        self.train_mask = torch.from_numpy(np.array(self.dataset.labels[0])[:, 0]).type(
+            torch.long).to(self.device)
+        train_target = torch.from_numpy(np.array(self.dataset.labels[0])[:, 1]).type(
+            torch.long).to(self.device)
+        self.valid_mask = torch.from_numpy(np.array(self.dataset.labels[1])[:, 0]).type(
+            torch.long).to(self.device)
+        valid_target = torch.from_numpy(np.array(self.dataset.labels[1])[:, 1]).type(
+            torch.long).to(self.device)
+        self.test_mask = torch.from_numpy(np.array(self.dataset.labels[2])[:, 0]).type(
+            torch.long).to(self.device)
+        test_target = torch.from_numpy(np.array(self.dataset.labels[2])[:, 1]).type(
+            torch.long).to(self.device)
+        target_tensor = torch.zeros(len(self.dataset.node_features), dtype=torch.long,
+                                    device=self.device)
+        target_tensor[self.train_mask] = train_target
+        target_tensor[self.valid_mask] = valid_target
+        target_tensor[self.test_mask] = test_target
+        self.labels = target_tensor
 
     def _dataset_adaptation_standard(self):
         # read the metapaths used
