@@ -1,0 +1,15 @@
+{
+  "metrics": ["Micro-F1", "Macro-F1"],
+  "meta_paths": [[0, 1, 0], [0, 2, 0]],
+  "lr": 0.001,
+  "hidden_units": 64,
+  "num_propagation": 2,
+  "dropout": 0.5,
+  "weight_decay": 0.0005,
+  "num_epochs": 200,
+  "patience": 50,
+  "summary_path": "model_summary/SeHGNN_ACM_summary.json",
+  "device": 0,
+  "weight_path": "model_weights/SeHGNN_ACM.pth",
+  "attention_path": "model_attention/SeHGNN_ACM_attention.pkl"
+}

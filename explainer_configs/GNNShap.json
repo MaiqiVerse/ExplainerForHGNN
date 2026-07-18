@@ -71,8 +71,8 @@
 
   "nsamples": 15000,
   "sampler_type": "cuda_based",
-  "cuda_home": "C:\\\\Program Files\\\\NVIDIA GPU Computing Toolkit\\\\CUDA\\\\v12.9",
-  "torch_cuda_arch_list": "7.5",
+  "cuda_home": "/usr/local/cuda-12.6",
+  "torch_cuda_arch_list": "8.6",
   "cuda_num_blocks": 16,
   "cuda_num_threads": 128,
   "cuda_verbose": false

@@ -11,13 +11,9 @@ from .node_dataset_scores import node_dataset_scores
 
 
 class PGExplainerNodeCore(ExplainerCore):
-    """
-    Core module for mask learning with optimized subgraph caching
-    """
     def __init__(self, config):
         super().__init__(config)
-        self.record_metrics = self.config.get("record_metrics", ["mask_density"])
-        # > initialize subgraph cache
+
         self.subgraph_cache = {}
 
     def _set_hook_for_embedding(self):
@@ -28,7 +24,7 @@ class PGExplainerNodeCore(ExplainerCore):
             self.temp_embeddings = input
 
         # > register hook to the final linear layer, use model.children() to find the layer
-        module = self.model.children()[-1]
+        module = list(self.model.children())[-1]
         self.hook_handle = module.register_forward_hook(hook_fn)
 
 
@@ -40,7 +36,6 @@ class PGExplainerNodeCore(ExplainerCore):
         if hasattr(self, 'hook_handle'):
             self.hook_handle.remove()
             del self.hook_handle
-            
 
     def init_params_node_level(self, train_nodes=None):
         """
@@ -64,19 +59,22 @@ class PGExplainerNodeCore(ExplainerCore):
             self.embedding_dim = embeddings.shape[1]  # > use embedding dimension not feature dimension
         print(f"Embedding dimension: {self.embedding_dim}")
         
-        # > define a 2-layer MLP to predict the importance of each edge
-        self.elayers = nn.Sequential(
-            nn.Linear(self.embedding_dim * 3, 64),
-            nn.ReLU(),
-            nn.Linear(64, 1)
-        ).to(self.device)
+        self.elayers = nn.ModuleList()
+        for _ in range(len(gs)):
+            self.elayers.append(
+                nn.Sequential(
+                    nn.Linear(self.embedding_dim * 3, 64),
+                    nn.ReLU(),
+                    nn.Linear(64, 1)
+                ).to(self.device)
+            )
 
         # > better MLP initialization
-        for layer in self.elayers:
-            if isinstance(layer, nn.Linear):
-                nn.init.xavier_uniform_(layer.weight, gain=0.1)
-                nn.init.zeros_(layer.bias)
-
+        for layers in self.elayers:
+            for layer in layers:
+                if isinstance(layer, nn.Linear):
+                    nn.init.xavier_uniform_(layer.weight, gain=0.1)
+                    nn.init.zeros_(layer.bias)
         self.elayers.train()
 
         # > loss coefficients
@@ -110,13 +108,14 @@ class PGExplainerNodeCore(ExplainerCore):
                     gs, features = self._extract_and_cache_neighbors(node_id)
 
                     # > pre-compute embeddings for this subgraph
-                    embeddings = self.model.embedding(lambda m: (gs, features))
+                    _ = self.model.custom_forward(lambda m: (gs, features))
+                    embeddings = self.temp_embeddings
                     embeddings = embeddings.detach().cpu()  # store as CPU tensor
 
                     # > cache the infos
                     self.subgraph_cache[node_id] = {
-                        'gs': gs,
-                        'features': features,
+                        'gs': [g.cpu() for g in gs],
+                        'features': features.cpu(),
                         'embeddings': embeddings,
                         'mapped_node_id': self.mapping_node_id(),
                         'used_nodes': getattr(self, 'used_nodes', None),
@@ -201,7 +200,7 @@ class PGExplainerNodeCore(ExplainerCore):
         
         self.node_id = old_node_id
         return new_gs, sub_features
-
+    
     def extract_neighbors_input(self):
         """
         Extract neighbor subgraphs from cache
@@ -214,12 +213,12 @@ class PGExplainerNodeCore(ExplainerCore):
             self.recovery_dict = cached['recovery_dict']
             self._quick_transfer = cached['_quick_transfer']
             self.mapped_node_id = cached['mapped_node_id']
-            self.neighbor_input = {"gs": cached['gs'], "features": cached['features']}
-            return cached['gs'], cached['features']
+            self.neighbor_input = {"gs": [g.to(self.device) for g in cached['gs']], "features": cached['features'].to(self.device)}
+            return self.neighbor_input['gs'], self.neighbor_input['features']
         
         # > if no cache, use the original method
         return self._extract_and_cache_neighbors(self.node_id)
-
+    
     def concrete_sample(self, log_alpha, beta=1.0, training=True):
         """Concrete distribution for edge mask sampling"""
         if training:
@@ -235,8 +234,6 @@ class PGExplainerNodeCore(ExplainerCore):
         return gate_inputs
 
     def forward_node_level(self):
-        """Forward pass for a single node"""
-
         # Check if embeddings are cached
         if self.node_id in self.subgraph_cache and 'embeddings' in self.subgraph_cache[self.node_id]:
             cached = self.subgraph_cache[self.node_id]
@@ -250,412 +247,112 @@ class PGExplainerNodeCore(ExplainerCore):
                 _ = self.model.custom_forward(lambda m: (gs, features))
                 embeddings = self.temp_embeddings
                 embeddings = embeddings.detach()
-        
-        # > organize the data type
+
         target_dtype = torch.float32
-        g0 = gs[0].coalesce()
-        edge_index = g0.indices().long()
-        adj = g0.to_dense().to(target_dtype)
-        #features = features.to(target_dtype)
-        embeddings = embeddings.to(target_dtype)
 
-        # > calculate edge importances
-        f1 = embeddings[edge_index[0]]
-        f2 = embeddings[edge_index[1]]
-        selfemb = embeddings[self.mapping_node_id()].unsqueeze(0).repeat(f1.shape[0], 1)
-        #h = torch.cat([f1, f2, selfemb], dim=-1)
-        f12self = torch.cat([f1, f2, selfemb], dim=-1)
+        new_gs = []
+        masks = []
 
-        # > MLP
-        h = self.elayers(f12self)
-        #values = self.elayers(h).squeeze()
-        values = h.squeeze(-1)
+        for idx, g in enumerate(gs):
+            g = g.coalesce()
+            edge_index = g.indices().long()
+            # adj = g.to_dense().to(target_dtype)
 
-        #values = values * 0.1  # > scale down the logits
-        values = torch.clamp(values, min=-5, max=5)
+            src, dst = edge_index
+            edge_embeddings = torch.cat([embeddings[src], embeddings[dst],
+                                         self.mapping_node_id().unsqueeze(0).repeat(src.shape[0], 1)], dim=-1)
 
-        if self.node_id == self.debug_node and hasattr(self, 'current_epoch'):
-            print(f"Epoch {self.current_epoch}: Raw values min={values.min():.4f}, max={values.max():.4f}, mean={values.mean():.4f}")
-        # Use temperature starting high and decreases
-        temperature = 1.0 if not hasattr(self, 'current_epoch') else max(0.1, 1.0 - self.current_epoch * 0.02)
+            log_alpha = self.elayers[idx](edge_embeddings).squeeze()
 
-        sampled = self.concrete_sample(values, beta=temperature, training=True)
+            log_alpha = log_alpha.squeeze(-1)
+            log_alpha = torch.clamp(log_alpha, min=-5.0, max=5.0)
 
-        if self.node_id == self.debug_node and hasattr(self, 'current_epoch'):
-            print(f"  Sampled mask min={sampled.min():.4f}, max={sampled.max():.4f}, mean={sampled.mean():.4f}")
+            # > sample the edge mask
+            temp = 1.0 if not hasattr(self, 'current_epoch') else max(0.1, 1.0 - self.current_epoch * 0.02)
+            edge_mask = self.concrete_sample(log_alpha, beta=temp, training=self.elayers[idx].training)
 
-        # > use symetrized edge mask
-        mask = torch.zeros_like(adj)
-        mask[edge_index[0], edge_index[1]] = sampled
-        mask = (mask + mask.T) / 2
-        masked_adj = adj * mask
-        masked_adj.fill_diagonal_(0)
+            mask = torch.sparse_coo_tensor(
+                g._indices(), edge_mask, g.shape
+            ).to(target_dtype)
+            masks.append(edge_mask)
+            mask = (mask + mask.T) / 2.0
+            mask = mask.coalesce()
+            masked_g = g * mask
+            new_gs.append(masked_g)
 
-        # > convert back to sparse
-        masked_sparse = masked_adj.to_sparse_coo()
-
-        output = self.model.custom_forward(lambda m: ([masked_sparse], features))
-        node_output = output[self.mapping_node_id()]
-        pred = F.softmax(node_output, dim=0)
-
-        self.mask = mask
-        self.masked_adj = masked_adj
-        self.pred = pred
-        self.adj_tensor = adj
-        
-        return self.get_loss(self.pred)
-
-    def get_loss(self, output, mask=None):
-        return self.get_loss_node_level(output, mask)
-
-    def get_loss_node_level(self, pred, mask=None):
+        output = self.model.custom_forward(lambda m: (new_gs, features))
+        return self._get_loss(output, masks, gs)
+    
+    def _get_loss(self, output, masks, gs):
         """
-        Calculate loss
+        Compute the loss for PGExplainer
         """
-        if self.config.get("use_pred_label", False):
-            # > get original predictions
-            gs, features = self.extract_neighbors_input()
-            with torch.no_grad():
-                orig_output = self.model.custom_forward(lambda m: (gs, features))
-                pred_label = orig_output[self.mapping_node_id()].argmax().item()
-            target_class = pred_label
+        loss = 0.0
+        # > prediction loss
+        target_class = self._target_class_for_node(self.node_id)
+        logit = output[self.mapping_node_id()]
+        logit = F.softmax(logit, dim=0)
+        logit = logit.clamp(min=1e-6)
+        pred_loss = -torch.log(logit[target_class])
+        loss += pred_loss
+
+        if self.coeffs['budget'] > 0:
+            # > budget loss
+            total_size = 0.0
+            for mask in masks:
+                total_size += torch.sum(mask)
+            budget_loss = F.relu(total_size - self.coeffs['budget'])
+            loss += self.coeffs['size'] * budget_loss
         else:
-            target_class = self._target_class_for_node(self.node_id)
+            total_size = 0.0
+            for mask in masks:
+                total_size += torch.sum(mask)
+            loss += self.coeffs['size'] * total_size
 
-        logit = pred[target_class]
-        logit = logit.clamp(min=1e-6)  # to avoid log(0)
-        pred_loss = -torch.log(logit)
+        # > entropy loss
+        ent_loss = 0.0
+        # scale = 0.99
+        scale_times = 0.98  # 2 * scale - 1 = 0.98
+        scale_bias = 0.01 # 1 - scale = 0.01
 
-        # Size loss
-        if self.coeffs["budget"] <= 0:
-            size_loss = self.coeffs["size"] * torch.sum(self.mask)
-        else:
-            size_loss = self.coeffs["size"] * torch.relu(torch.sum(self.mask) - self.coeffs["budget"])
+        for mask in masks:
+            mask = mask * scale_times + scale_bias
+            mask = mask.clamp(min=1e-6, max=1-1e-6)
+            ent = - mask * torch.log(mask + 1e-15) - (1 - mask) * torch.log(1 - mask + 1e-15)
+            ent_loss += torch.mean(ent)
+        loss += self.coeffs['ent'] * ent_loss
 
-        # Entropy loss
-        scale = 0.99
-        #mask = self.mask * (2 * scale - 1.0) + (1.0 - scale)
-        mask_for_ent = self.mask * (2 * scale - 1.0) + (1.0 - scale)
-        mask_for_ent = mask_for_ent.clamp(min=1e-7, max=1-1e-7)
-        #ent_loss = -mask * torch.log(mask + 1e-6) - (1 - mask) * torch.log(1 - mask + 1e-6)
-        mask_ent = -mask_for_ent * torch.log(mask_for_ent) - (1 - mask_for_ent) * torch.log(1 - mask_for_ent)
-        #mask_ent_loss = self.coeffs["ent"] * torch.mean(ent_loss)
-        mask_ent_loss = self.coeffs["ent"] * torch.mean(mask_ent)
+        # > weight decay loss
+        weight_decay_loss = 0.0
+        for layer in self.elayers:
+            for param in layer.parameters():
+                if len(param.shape) >= 2:  # only apply weight decay on weight matrices, not bias
+                    weight_decay_loss += torch.norm(param)
+        loss += self.coeffs['weight_decay'] * weight_decay_loss
 
-
-        # L2 regularization
-        l2_loss = 0
-        for param in self.elayers.parameters():
-            if len(param.shape) > 1:
-                l2_loss += torch.norm(param)
-        l2_loss *= self.coeffs["weight_decay"]
-        
-        loss = pred_loss + size_loss + l2_loss + mask_ent_loss
-
-        # Connectivity loss (optional)
         connect_loss = 0.0
-        if self.coeffs["budget"] > 0 and self.coeffs["connect"] > 0:
-            adj_tensor_dense = self.adj_tensor
-            noise = torch.rand_like(adj_tensor_dense) * 0.001
-            adj_tensor_dense = adj_tensor_dense + noise
+        if self.coeffs['connect'] > 0.0 and self.coeffs['budget'] > 0:
+            for mask, g in zip(masks, gs):
+                adj = torch.sparse_coo_tensor(g._indices(), mask, g.shape).to_dense()
+                deg = torch.sum(adj, dim=1)
+                deg = deg.unsqueeze(-1)
+                D_inv = torch.diag(1.0 / (deg.squeeze() + 1e-7))
+                A_hat = D_inv @ adj
+                I = torch.eye(A_hat.shape[0]).to(self.device)
+                P = I - A_hat
+                u = torch.ones((A_hat.shape[0], 1)).to(self.device)
+                Pu = P @ u
+                connect_loss += torch.norm(Pu)
 
-            cols = torch.argsort(adj_tensor_dense, dim=-1, descending=True)
-            sampled_rows = torch.arange(adj_tensor_dense.shape[0]).unsqueeze(1)
-            sampled_cols_0 = cols[:, 0].unsqueeze(1)
-            sampled_cols_1 = cols[:, 1].unsqueeze(1)
-
-            sampled0 = torch.cat([sampled_rows, sampled_cols_0], dim=-1)
-            sampled1 = torch.cat([sampled_rows, sampled_cols_1], dim=-1)
-
-            sample0_score = self.mask[sampled0[:, 0], sampled0[:, 1]]
-            sample1_score = self.mask[sampled1[:, 0], sampled1[:, 1]]
-
-            connect_loss = -((1.0 - sample0_score) * torch.log(1.0 - sample1_score + 1e-6) +
-                             sample0_score * torch.log(sample1_score + 1e-6))
-            connect_loss = self.coeffs["connect"] * torch.sum(connect_loss)
-        
-        loss = loss + connect_loss
-
-        # > save the losses for further use
-        self._last_pred_loss = pred_loss.detach()
-        self._last_size_loss = size_loss.detach()
-        self._last_ent_loss = mask_ent_loss.detach()
-        self._last_l2_loss = l2_loss.detach()
-        self._last_connect_loss = (connect_loss.detach() if isinstance(connect_loss, torch.Tensor) 
-                                   else torch.tensor(connect_loss))
+            loss += self.coeffs['connect'] * connect_loss
 
         return loss
 
-    def fit_node_level(self):
-        """
-        Training loop with per-node updates to avoid gradient explosion
-        """
-        self.model.eval()
-        self._label_split_idx = 0  # use training labels
-    
-        # Get the training nodes
-        train_nodes = self.config.get("train_node_ids", None)
-        if train_nodes is None:
-            train_nodes = [node for node, _ in self.model.dataset.labels[0]]
-        # To avoid OOM for now
-        train_nodes = train_nodes[:200]
-    
-        # Initialize parameters and cache all the subgraphs
-        self.init_params_node_level(train_nodes)
-    
-        # # Create optimizer ONCE
-        # optimizer = torch.optim.Adam(self.elayers.parameters(), lr=self.config.get("opt_lr", 0.01))
-        optimizer = self.build_optimizer(self.get_required_fit_params())
-    
-        # Track first node for debugging
-        self.debug_node = train_nodes[0]
-    
-        # Training loop
-        for epoch in range(self.config.get("epochs", 50)):
-            self.current_epoch = epoch
-            epoch_loss = 0.0
-        
-            # Update per node (not accumulating gradients)
-            for node_id in train_nodes:
-                self.node_id = node_id
-            
-                # Clear gradients for each node
-                optimizer.zero_grad()
-            
-                # Forward pass for single node
-                loss = self.forward_node_level()
-            
-                # Backward pass for single node
-                loss.backward()
-            
-                # Gradient clipping to prevent explosion
-                torch.nn.utils.clip_grad_norm_(self.elayers.parameters(), max_norm=1.0)
-            
-                # Update weights immediately
-                optimizer.step()
-            
-                # Track loss for logging
-                epoch_loss += loss.item()
-        
-            # Calculate average loss for the epoch
-            avg_loss = epoch_loss / len(train_nodes)
-            self.current_loss = avg_loss
-        
-            # Print progress
-            if epoch % 10 == 0:
-                print(f"Epoch {epoch}: Avg Loss = {avg_loss:.4f}")
 
-    def build_optimizer(self, params):
-        return torch.optim.Adam(params, lr=self.config.get("opt_lr", 0.01))
 
-    def explain(self, model, node_id):
-        """
-        Get the explanation of one node
-        """
-        self.model = model
-        self.model.eval()
-        self.node_id = node_id
-        self._label_split_idx = 2  # use test labels
 
-        # > clear cache
-        if hasattr(self, "neighbor_input"):
-            self.neighbor_input = {}
-        for attr in ("used_nodes", "recovery_dict", "_quick_transfer", "mapped_node_id"):
-            if hasattr(self, attr):
-                delattr(self, attr)
-
-        if not hasattr(self, "elayers"):
-            self.init_params_node_level()
-
-        _ = self.forward_node_level() # > generate self.mask (soft mask)
-
-        # > the original soft mask
-        soft_mask = self.mask.clone()
-
-        # > convert to hard mask with sparsity of 25%
-        target_sparsity = self.config.get("top_k_for_edge_mask", 0.25)
-
-        # > get upper triangular indices (to avoid duplicate counting in undirected graphs)
-        n = soft_mask.shape[0]
-        triu_indices = torch.triu_indices(n, n, offset=1, device=soft_mask.device)
-        edge_values = soft_mask[triu_indices[0], triu_indices[1]]
-
-        # > calculate how many edges to keep
-        num_edges = edge_values.numel()
-
-        # > Handle edge cases
-        if num_edges == 0:
-            # > No edges in the subgraph
-            print(f"Node {node_id}: No edges in subgraph")
-            hard_mask = torch.zeros_like(soft_mask)
-        else:
-            k = int(num_edges * target_sparsity)
-            #k = max(1, k)
-            k = max(1, min(k, num_edges))  # Ensure k is between 1 and num_edges
-
-            # > Check if all edge values are zero (mask not learned)
-            if edge_values.max() == 0:
-                # > If soft mask is all zeros, select k random edges
-                print(f"Node {node_id}: Soft mask is all zeros, selecting random edges")
-                random_indices = torch.randperm(num_edges, device=soft_mask.device)[:k]
-                hard_mask = torch.zeros_like(soft_mask)
-                selected_edges = triu_indices[:, random_indices]
-                hard_mask[selected_edges[0], selected_edges[1]] = 1.0
-                hard_mask[selected_edges[1], selected_edges[0]] = 1.0
-            else:
-                # Normal case: select top-k edges
-
-                # > get top k values
-                topk_values, topk_indices = torch.topk(edge_values, k)
-
-                # > build hard mask
-                hard_mask = torch.zeros_like(soft_mask)
-                selected_edges = triu_indices[:, topk_indices]
-                hard_mask[selected_edges[0], selected_edges[1]] = 1.0
-                hard_mask[selected_edges[1], selected_edges[0]] = 1.0  # 对称
-
-        # > replace self.mask with hard mask
-
-            actual_sparsity = k / num_edges if num_edges > 0 else 0
-            print(f"Node {node_id}: Soft mask mean: {soft_mask.mean():.4f}, "
-                f"Hard mask sparsity: {actual_sparsity:.4f} (target: {target_sparsity})")
-
-        # > Replace self.mask with hard mask
-        self.mask = hard_mask
-        self.soft_mask_backup = soft_mask
-
-        explanation = NodeExplanation()
-        explanation = standard_explanation(explanation, self)
-
-        # > attributes for fidelity
-        with torch.no_grad():
-            # > get original predictions
-            gs, features = self.extract_neighbors_input()
-            output_orig = self.model.custom_forward(lambda m: (gs, features))
-
-            # > get masked predictions with hard mask
-            g0 = gs[0].coalesce()
-            adj = g0.to_dense()
-            # > Apply HARD mask for masked predictions
-            masked_adj = adj * self.mask  # Now using hard mask
-            masked_adj.fill_diagonal_(0)
-
-            try:
-                masked_sparse = masked_adj.to_sparse()
-            except AttributeError:
-                masked_sparse = masked_adj.to_sparse_coo()
-            #output_masked = self.model.custom_forward(lambda m: (self.masked["masked_gs"],
-                                                            #self.masked["masked_features"]))
-            output_masked = self.model.custom_forward(lambda m: ([masked_sparse], features))
-
-            # > get opposite masked predictions (complement of the mask)
-            # Get the original adjacency and create opposite mask
-            opposite_mask = 1.0 - self.mask  # Complement of the mask
-            opposite_masked_adj = adj * opposite_mask
-            opposite_masked_adj.fill_diagonal_(0)
-
-            # Convert to sparse
-            try:
-                opposite_masked_sparse = opposite_masked_adj.to_sparse()
-            except AttributeError:
-                opposite_masked_sparse = opposite_masked_adj.to_sparse_coo()
-
-            # Get predictions with opposite mask
-            output_opposite_masked = self.model.custom_forward(
-                lambda m: ([opposite_masked_sparse], features)
-            )
-
-            # > attributes
-            explanation.node_id = node_id
-            # Convert label to tensor
-            explanation.label = torch.tensor(self._target_class_for_node(node_id), dtype=torch.long)
-            # Get the mapped node index for subgraph
-            mapped_idx = self.mapping_node_id()
-            # original pred
-            explanation.pred = output_orig[mapped_idx]
-            # Keep as tensor, not .item()
-            explanation.pred_label_hard = output_orig[mapped_idx].argmax(dim=0, keepdim=True)
-            # masked pred (with explanation mask)
-            explanation.masked_pred = output_masked[mapped_idx]
-            explanation.masked_pred_label_hard = output_masked[mapped_idx].argmax(dim=0, keepdim=True)
-            explanation.masked_pred_label = output_masked[mapped_idx]
-
-            # opposite masked pred (with complement of explanation mask)
-            explanation.opposite_masked_pred = output_opposite_masked[mapped_idx]
-            explanation.opposite_masked_pred_label_hard = output_opposite_masked[mapped_idx].argmax(dim=0, keepdim=True)
-
-        return explanation
-
-    def mapping_node_id(self):
-        """Project the node id to the subgraph"""
-        if getattr(self, 'mapped_node_id', None) is not None:
-            return self.mapped_node_id
-        if not self.config.get('extract_neighbors', True):
-            self.mapped_node_id = self.node_id
-        else:
-            self.mapped_node_id = self.recovery_dict[self.node_id]
-        return self.mapped_node_id
-    
-
-    @property
-    def edge_mask_for_output(self):
-        """Get the edge mask for output"""
-        return self.mask
-
-    @property
-    def feature_mask_for_output(self):
-        """Get the feature mask for output"""
-        return None
-
-    # def _get_label_lookup(self):
-    #     """Get the true labels"""
-    #     if not hasattr(self, "_label_lookup"):
-    #         split_idx = getattr(self, "_label_split_idx", 2)
-    #         self._label_lookup = dict(self.model.dataset.labels[split_idx])
-    #     return self._label_lookup
-
-    # def _get_pred_label_lookup(self):
-    #     """Get the predicted labels"""
-    #     if not hasattr(self, "_pred_label_lookup"):
-    #         gs, features = self.model.standard_input()
-    #         with torch.no_grad():
-    #             logits = self.model.custom_forward(lambda m: (gs, features))
-    #         self._pred_label_lookup = logits.argmax(dim=1).detach().cpu().tolist()
-    #     return self._pred_label_lookup
-
-    # def _target_class_for_node(self, global_node_id, pred_on_masked=None):
-    #     """Get the label of the target node"""
-    #     if self.config.get("use_pred_label", False):
-    #         return int(self._get_pred_label_lookup()[int(global_node_id)])
-    #     else:
-    #         lookup = self._get_label_lookup()
-    #         return int(lookup[int(global_node_id)])
-
-    def get_required_fit_params(self):
-        return list(self.elayers.parameters())
-    
-    def visualize(self):
-        # !TODO: finish it, but not now
+    def explain(self, model, node_id): 
         pass
-
-    def get_custom_input_handle_fn(self, masked_gs=None, feature_mask=None):
-        """
-        Get the custom input handle function for the model.
-        :return:
-        """
-
-        def handle_fn(model):
-            if model is None:
-                model = self.model
-            gs, features = self.extract_neighbors_input()
-            if masked_gs is not None:
-                gs = [i.to(self.device_string) for i in masked_gs]
-            if feature_mask is not None:
-                feature_mask_device = feature_mask.to(self.device_string)
-                features = features * feature_mask_device
-            return gs, features
-
-        return handle_fn
 
 
 class PGExplainerMeta(Explainer):
@@ -672,7 +369,7 @@ class PGExplainerMeta(Explainer):
     def node_level_explain(self, **kwargs):
         """Node level explanation. Explain multiple nodes by just training once"""
         # > core explainer
-        explainer_core = PGExplainerNodeCore(self.config)
+        explainer_core = self.core_class()(self.config)
         explainer_core.to(self.device)
         explainer_core.model = self.model
 

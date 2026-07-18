@@ -19,6 +19,7 @@ from .han import HAN
 # from .rgcn import RGCN
 from .model import BaseModel
 from .han_gcn import HAN_GCN
+from .sehgnn import SeHGNN
 
 
 def load_model(model_name, dataset, model_config=None, is_load_model=False, device=None):
@@ -55,5 +56,7 @@ def load_model(model_name, dataset, model_config=None, is_load_model=False, devi
     #     return RGCN(config, dataset)
     elif model_name == "HAN_GCN":
         return HAN_GCN(config, dataset)
+    elif model_name == "SeHGNN":
+        return SeHGNN(config, dataset)
     else:
         return BaseModel(config, dataset)
