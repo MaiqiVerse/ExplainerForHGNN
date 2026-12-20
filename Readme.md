@@ -1,11 +1,22 @@
-# Do We Really Need to Access the meta-path in Heterogeneous Information Networks: An Explainable Graph Neural Network Approach
+# Is Meta-Path Attention an Explanation? Evidence of Alignment and Decoupling in Heterogeneous GNNs
 
 ## Introduction
 
-This repository implements several explainable graph neural network models, and applies them to heterogeneous GNNs.
+This repository based on MetaXplain, implements several explainable graph neural network models, and applies them to heterogeneous GNNs.
 We do fair comparison between different models and evaluate their performance on several benchmark datasets.
 
-If you find this repository useful, please star it. We will provide the citation information soon.
+We also introduce MP-AEA (see example: align_gard_attention_HAN_GCN.py)
+
+If you find this repository useful, please cite it (we will update it soon):
+@article{
+anonymous2026is,
+title={Is Meta-Path Attention an Explanation? Evidence of Alignment and Decoupling in Heterogeneous {GNN}s},
+author={Anonymous},
+journal={Submitted to Transactions on Machine Learning Research},
+year={2026},
+url={https://openreview.net/forum?id=g9cnIFAYB3},
+note={Under review}
+}
 
 ## Requirements
 
@@ -20,17 +31,6 @@ a better support for the sparse tensor, which we rely on. So the elder version o
 Note: Currently, we not rely on other common libraries like `torch_geometric`, `dgl`, etc. We hope to make the code more
 compatible with different environments. But if it is tough to implement the model without these libraries in the future,
 we will use them.
-
-## Performance
-
-Example results for Some of Explainers on the HAN model with GCN on the ACM dataset:
-
-### Results of explanation models on HAN-GCN model for ACM dataset (%)
-
-| Model                           | 1 - Fidelity\_-      | Fidelity\_+         | Characterization Score | Macro-F1          | Micro-F1          |
-|--------------------------------|----------------------|---------------------|-------------------------|-------------------|-------------------|
-| GNNExplainer (Meta-Path)       | 90.15 ± 2.99         | 45.50 ± 6.62        | 60.20 ± 6.10            | 82.77 ± 3.29      | 82.50 ± 3.28      |
-| Grad (Meta-Path)               | 96.40 ± 1.50         | 35.80 ± 2.42        | 52.16 ± 2.57            | 88.22 ± 1.43      | 88.05 ± 1.43      |
 
 
 ## Dataset
@@ -86,37 +86,58 @@ allows you to run the experiments in different model settings, and then you do n
 
 ## Explainer
 
-Now Dataset available: ACM, DBLP, IMDB
+Dataset: ACM, DBLP, IMDB, Amazon
 
-Now model available: HAN (with GAT), HAN (with GCN)
+Model available: HAN (with GAT), HAN (with GCN), SeHGNN
 
-Now explainer available: GNNExplainer, Grad, HENCEX (only one version)
+Now explainer available: GNNExplainer, Grad, HENCEX, xPath, SubgraphX, GraphSVX, GNNShap, PGMExplainer
 
-Officially, you can use `GNNExplainerMeta`, `GradExplainerMeta`, `HENCEX` to
-run the experiments.
+See configs for actual name in args.
 
-Some explainers (i.e. GOAt) require more general interface in model than the default design. We do not ensure that all
-explainers can work with all models. If you want to use a new model, you may need additional modification in the model.
+Note: some explainers are not suitable for these datasets. We just leave them  
 
-More importantly, explainers like GOAt have strict limitation on such as layer type, and furthermore, intrusive design
-in explainers into the model makes them hard to be generalized. We will try to make the code more general, but it is
-limited by the design of the explainer itself. You still can consider to modify the explainer to expand the model
-support, but these modifications may not be easy, and may out of the scope of their original design, especially for
-complicated attention mechanism in the model.
 
-### Plan:
+### Explainers:
+
+Here are related explainers and you can cite them. 
 
 #### Homogeneous Graph
 
-PGExplainer
+GNNShap
 
 ```bibtex
-@article{luo2020parameterized,
-    title = {Parameterized Explainer for Graph Neural Network},
-    author = {Luo, Dongsheng and Cheng, Wei and Xu, Dongkuan and Yu, Wenchao and Zong, Bo and Chen, Haifeng and Zhang, Xiang},
-    journal = {Advances in Neural Information Processing Systems},
-    volume = {33},
-    year = {2020}
+@inproceedings{akkas2024gnnshap,
+  title={Gnnshap: Scalable and accurate gnn explanation using shapley values},
+  author={Akkas, Selahattin and Azad, Ariful},
+  booktitle={Proceedings of the ACM web conference 2024},
+  pages={827--838},
+  year={2024}
+}
+```
+
+GraphSVX
+
+```bibtex
+@inproceedings{duval2021graphsvx,
+  title={Graphsvx: Shapley value explanations for graph neural networks},
+  author={Duval, Alexandre and Malliaros, Fragkiskos D},
+  booktitle={Joint European conference on machine learning and knowledge discovery in databases},
+  pages={302--318},
+  year={2021},
+  organization={Springer}
+}
+```
+
+PGMExplainer
+
+```bibtex
+@article{vu2020pgm,
+  title={Pgm-explainer: Probabilistic graphical model explanations for graph neural networks},
+  author={Vu, Minh and Thai, My T},
+  journal={Advances in neural information processing systems},
+  volume={33},
+  pages={12225--12235},
+  year={2020}
 }
 ```
 
@@ -146,32 +167,6 @@ SubgraphX
     year = {2021},
     url = {https://api.semanticscholar.org/CorpusID:231861768}
 }
-```
-
-SA
-
-```bibtex
-@inproceedings{baldassarre2019explainability,
-    title = {Explainability techniques for graph convolutional networks},
-    author = {Baldassarre, Federico and Azizpour, Hossein},
-    booktitle = {Proceedings of the ICML 2019 Workshop on Learning and Reasoning with Graph-Structured Representations},
-    year = {2019},
-    note = {arXiv preprint arXiv:1905.13686}
-}
-```
-
-GOAt
-
-```bibtex
-@inproceedings{Lu2024GOAtEG,
-    title = {GOAt: Explaining Graph Neural Networks via Graph Output Attribution},
-    author = {Shengyao Lu and Keith G. Mills and Jiao He and Bang Liu and Di Niu},
-    booktitle = {Proceedings of the International Conference on Learning Representations (ICLR)},
-    year = {2024},
-    url = {https://api.semanticscholar.org/CorpusID:267301280},
-    note = {arXiv preprint arXiv:2401.14578}
-}
-
 ```
 
 Grad
@@ -205,15 +200,17 @@ The applicable version for GNN is:
 
 #### Heterogeneous Graph
 
-PaGE-Link (Only for Link Prediction)
+xPath
 
 ```bibtex
-@article{Zhang2023PaGELinkPG,
-  title={PaGE-Link: Path-based Graph Neural Network Explanation for Heterogeneous Link Prediction},
-  author={Shichang Zhang and Jiani Zhang and Xiang Song and Soji Adeshina and Da Zheng and Christos Faloutsos and Yizhou Sun},
-  journal={Proceedings of the ACM Web Conference 2023},
-  year={2023},
-  url={https://api.semanticscholar.org/CorpusID:257205930}
+@inproceedings{li2023towards,
+  title={Towards fine-grained explainability for heterogeneous graph neural network},
+  author={Li, Tong and Deng, Jiale and Shen, Yanyan and Qiu, Luyu and Yongxiang, Huang and Cao, Caleb Chen},
+  booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
+  volume={37},
+  number={7},
+  pages={8640--8647},
+  year={2023}
 }
 ```
 
