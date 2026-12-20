@@ -91,9 +91,9 @@ allows you to run the experiments in different model settings, and then you do n
 
 Dataset: ACM, DBLP, IMDB, Amazon
 
-Model available: HAN (with GAT), HAN (with GCN), SeHGNN
+Model: HAN (with GAT), HAN (with GCN), SeHGNN
 
-Now explainer available: GNNExplainer, Grad, HENCEX, xPath, SubgraphX, GraphSVX, GNNShap, PGMExplainer
+Explainer: GNNExplainer, Grad, HENCEX, xPath, SubgraphX, GraphSVX, GNNShap, PGMExplainer
 
 See configs for actual name in args.
 
