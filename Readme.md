@@ -8,6 +8,8 @@ We do fair comparison between different models and evaluate their performance on
 We also introduce MP-AEA (see example: align_gard_attention_HAN_GCN.py)
 
 If you find this repository useful, please cite it (we will update it soon):
+
+```bibtex
 @article{
 anonymous2026is,
 title={Is Meta-Path Attention an Explanation? Evidence of Alignment and Decoupling in Heterogeneous {GNN}s},
@@ -17,6 +19,7 @@ year={2026},
 url={https://openreview.net/forum?id=g9cnIFAYB3},
 note={Under review}
 }
+```
 
 ## Requirements
 
