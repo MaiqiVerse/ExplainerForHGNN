@@ -11,13 +11,14 @@ If you find this repository useful, please cite it (we will update it soon):
 
 ```bibtex
 @article{
-anonymous2026is,
+jiang2026is,
 title={Is Meta-Path Attention an Explanation? Evidence of Alignment and Decoupling in Heterogeneous {GNN}s},
-author={Anonymous},
-journal={Submitted to Transactions on Machine Learning Research},
+author={Maiqi Jiang and Noman Ali and Yiran Ding and Avinash Sahu and Yanfu Zhang},
+journal={Transactions on Machine Learning Research},
+issn={2835-8856},
 year={2026},
 url={https://openreview.net/forum?id=g9cnIFAYB3},
-note={Under review}
+note={}
 }
 ```
 
